@@ -32,6 +32,34 @@ function truncate(value, size = 150) {
   return value.length > size ? `${value.slice(0, size)}...` : value;
 }
 
+const _HTML_ESCAPE = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => _HTML_ESCAPE[ch]);
+}
+
+function safeHref(rawUrl) {
+  const url = String(rawUrl ?? "").trim();
+  if (!url) return "#";
+  if (url.startsWith("/") && !url.startsWith("//")) return escapeHtml(url);
+  if (url.startsWith("./") || url.startsWith("../")) return escapeHtml(url);
+  try {
+    const parsed = new URL(url, window.location.origin);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return escapeHtml(url);
+    }
+  } catch (_) {
+    return "#";
+  }
+  return "#";
+}
+
 async function requestJson(url, options = {}) {
   const headers = new Headers(options.headers || {});
   try {
@@ -139,8 +167,8 @@ function renderMetrics(status) {
     .map(
       ([labelKey, value]) => `
         <div class="metric">
-          <strong>${value}</strong>
-          <span>${t(labelKey)}</span>
+          <strong>${escapeHtml(value)}</strong>
+          <span>${escapeHtml(t(labelKey))}</span>
         </div>
       `,
     )
@@ -153,26 +181,28 @@ function renderCharacters(cards, assets) {
   $("#character-grid").innerHTML = cards
     .map((card) => {
       const avatar = visuals[card.id]?.urls?.avatar;
+      const safeAvatar = avatar ? safeHref(avatar) : "";
+      const initial = escapeHtml((card.name || "").slice(0, 1));
       return `
-        <article class="agent-tile" data-character-id="${card.id}">
+        <article class="agent-tile" data-character-id="${escapeHtml(card.id)}">
           <div class="agent-avatar">
             ${
               avatar
-                ? `<img src="${avatar}" alt="" loading="lazy" decoding="async" />`
-                : `<span class="agent-initial">${card.name.slice(0, 1)}</span>`
+                ? `<img src="${safeAvatar}" alt="" loading="lazy" decoding="async" />`
+                : `<span class="agent-initial">${initial}</span>`
             }
           </div>
           <div class="agent-body">
             <div class="agent-head">
-              <span>${card.id}</span>
-              <strong>${card.name}</strong>
+              <span>${escapeHtml(card.id)}</span>
+              <strong>${escapeHtml(card.name)}</strong>
             </div>
-            <div class="agent-code">${card.codename || card.name}</div>
-            <p>${truncate(card.description)}</p>
+            <div class="agent-code">${escapeHtml(card.codename || card.name)}</div>
+            <p>${escapeHtml(truncate(card.description))}</p>
             <div class="agent-tags">
-              <span>${card.role || t("unassigned")}</span>
-              <span>${card.rank || t("noRank")}</span>
-              ${(card.abilities || []).slice(0, 1).map((ability) => `<span>${ability}</span>`).join("")}
+              <span>${escapeHtml(card.role || t("unassigned"))}</span>
+              <span>${escapeHtml(card.rank || t("noRank"))}</span>
+              ${(card.abilities || []).slice(0, 1).map((ability) => `<span>${escapeHtml(ability)}</span>`).join("")}
             </div>
           </div>
         </article>
@@ -189,20 +219,20 @@ function renderAssets(index) {
       const urls = item.urls || {};
       const portrait = urls.front || urls.avatar;
       return `
-        <article class="asset-card" data-character-id="${id}">
+        <article class="asset-card" data-character-id="${escapeHtml(id)}">
           <div class="asset-preview">
-            ${portrait ? `<img src="${portrait}" alt="${t("frontReference", { name: item.name })}" loading="lazy" decoding="async" />` : ""}
+            ${portrait ? `<img src="${safeHref(portrait)}" alt="${escapeHtml(t("frontReference", { name: item.name }))}" loading="lazy" decoding="async" />` : ""}
           </div>
           <div class="asset-info">
             <div class="asset-title">
-              <span>${id}</span>
-              <strong>${item.name}</strong>
+              <span>${escapeHtml(id)}</span>
+              <strong>${escapeHtml(item.name)}</strong>
             </div>
-            <p>${item.codename || t("whiteGhostTeam")}</p>
+            <p>${escapeHtml(item.codename || t("whiteGhostTeam"))}</p>
             <div class="asset-links">
               ${["front", "side", "back", "avatar", "source_turnaround"]
                 .filter((key) => urls[key])
-                .map((key) => `<a href="${urls[key]}" target="_blank" rel="noreferrer">${t(`link${key.split("_").map((part) => part[0].toUpperCase() + part.slice(1)).join("")}`, {}, key)}</a>`)
+                .map((key) => `<a href="${safeHref(urls[key])}" target="_blank" rel="noreferrer">${escapeHtml(t(`link${key.split("_").map((part) => part[0].toUpperCase() + part.slice(1)).join("")}`, {}, key))}</a>`)
                 .join("")}
             </div>
           </div>
@@ -222,15 +252,15 @@ function renderMemory(result) {
     .map((line) => {
       const isName = line.startsWith("### ");
       return isName
-        ? `<li class="stream-name"><strong>${line.replace("### ", "")}</strong><span>${t("agentPulse")}</span></li>`
-        : `<li><strong>${t("log")}</strong><span>${line.replace("- Activity: ", "")}</span></li>`;
+        ? `<li class="stream-name"><strong>${escapeHtml(line.replace("### ", ""))}</strong><span>${escapeHtml(t("agentPulse"))}</span></li>`
+        : `<li><strong>${escapeHtml(t("log"))}</strong><span>${escapeHtml(line.replace("- Activity: ", ""))}</span></li>`;
     })
     .join("");
 }
 
 function renderJournal(events) {
   if (!events?.length) {
-    $("#memory-stream").innerHTML = `<li><strong>${t("queue")}</strong><span>${t("noJournalEvents")}</span></li>`;
+    $("#memory-stream").innerHTML = `<li><strong>${escapeHtml(t("queue"))}</strong><span>${escapeHtml(t("noJournalEvents"))}</span></li>`;
     return;
   }
   $("#memory-stream").innerHTML = events
@@ -239,8 +269,8 @@ function renderJournal(events) {
     .map(
       (event) => `
         <li>
-          <strong>${i18n.translateMode(event.mode)}</strong>
-          <span>${event.title}${event.output_path ? ` · ${event.output_path}` : ""}</span>
+          <strong>${escapeHtml(i18n.translateMode(event.mode))}</strong>
+          <span>${escapeHtml(event.title)}${event.output_path ? ` · ${escapeHtml(event.output_path)}` : ""}</span>
         </li>
       `,
     )
@@ -261,27 +291,27 @@ function renderGovernanceCandidate(row) {
       ? t("promotionBlocked")
       : t(gate.can_promote ? "promotionReady" : "promotionLocked");
   return `
-    <article class="candidate-card governance-card" data-governance-id="${row.candidate.id}" data-revision="${row.candidate.revision_sha256}" data-continuity-reviewer="${continuityReviewer}">
+    <article class="candidate-card governance-card" data-governance-id="${escapeHtml(row.candidate.id)}" data-revision="${escapeHtml(row.candidate.revision_sha256)}" data-continuity-reviewer="${escapeHtml(continuityReviewer)}">
       <div class="candidate-head">
-        <span>${t("publicCanon")}</span>
-        <strong>${title}</strong>
+        <span>${escapeHtml(t("publicCanon"))}</span>
+        <strong>${escapeHtml(title)}</strong>
       </div>
-      <p>${t("resonanceSummary", { support: resonance.support, revise: resonance.revise })}</p>
+      <p>${escapeHtml(t("resonanceSummary", { support: resonance.support, revise: resonance.revise }))}</p>
       <div class="candidate-meta governance-meta">
-        <span>${t("continuityState", { status: t(`governanceContinuity${continuity.status[0].toUpperCase()}${continuity.status.slice(1)}`, {}, continuity.status) })}</span>
-        <span>${t("committeeState", { approvals: committee.approvals, size: committee.size, threshold: committee.threshold })}</span>
-        <span>${promotionLabel}</span>
-        <a href="${row.candidate.public_href}" target="_blank" rel="noreferrer">${t("open")}</a>
+        <span>${escapeHtml(t("continuityState", { status: t(`governanceContinuity${continuity.status[0].toUpperCase()}${continuity.status.slice(1)}`, {}, continuity.status) }))}</span>
+        <span>${escapeHtml(t("committeeState", { approvals: committee.approvals, size: committee.size, threshold: committee.threshold }))}</span>
+        <span>${escapeHtml(promotionLabel)}</span>
+        <a href="${safeHref(row.candidate.public_href)}" target="_blank" rel="noreferrer">${escapeHtml(t("open"))}</a>
       </div>
-      <label class="reviewer-select"><span>${t("reviewer")}</span><select data-reviewer-select>
-        ${members.map((member) => `<option value="${member.id}">${member.id}${member.decision ? ` · ${member.decision}` : ""}</option>`).join("")}
+      <label class="reviewer-select"><span>${escapeHtml(t("reviewer"))}</span><select data-reviewer-select>
+        ${members.map((member) => `<option value="${escapeHtml(member.id)}">${escapeHtml(member.id)}${member.decision ? ` · ${escapeHtml(member.decision)}` : ""}</option>`).join("")}
       </select></label>
       <div class="candidate-actions governance-actions">
-        <button data-governance-action="approve">${t("approveVote")}</button>
-        <button data-governance-action="reject">${t("rejectVote")}</button>
-        <button data-governance-action="continuity-pass">${t("continuityPass")}</button>
-        <button data-governance-action="continuity-veto">${t("continuityVeto")}</button>
-        <button data-governance-action="promote" ${gate.can_promote ? "" : "disabled"}>${t("promote")}</button>
+        <button data-governance-action="approve">${escapeHtml(t("approveVote"))}</button>
+        <button data-governance-action="reject">${escapeHtml(t("rejectVote"))}</button>
+        <button data-governance-action="continuity-pass">${escapeHtml(t("continuityPass"))}</button>
+        <button data-governance-action="continuity-veto">${escapeHtml(t("continuityVeto"))}</button>
+        <button data-governance-action="promote" ${gate.can_promote ? "" : "disabled"}>${escapeHtml(t("promote"))}</button>
       </div>
     </article>
   `;
@@ -290,7 +320,7 @@ function renderGovernanceCandidate(row) {
 function renderCandidates(candidates, governanceCandidates = []) {
   const grid = $("#candidate-grid");
   if (!candidates?.length && !governanceCandidates?.length) {
-    grid.innerHTML = `<div class="empty-state">${t("noCandidates")}</div>`;
+    grid.innerHTML = `<div class="empty-state">${escapeHtml(t("noCandidates"))}</div>`;
     return;
   }
   const governanceMarkup = governanceCandidates.map(renderGovernanceCandidate).join("");
@@ -303,21 +333,21 @@ function renderCandidates(candidates, governanceCandidates = []) {
       const promotion = row.promotion;
       const reason = decision?.summary || event.summary || t("awaitingReview");
       return `
-        <article class="candidate-card" data-event-id="${event.event_id}" data-status="${row.status}">
+        <article class="candidate-card" data-event-id="${escapeHtml(event.event_id)}" data-status="${escapeHtml(row.status)}">
           <div class="candidate-head">
-            <span>${i18n.translateMode(event.mode)}</span>
-            <strong>${event.title}</strong>
+            <span>${escapeHtml(i18n.translateMode(event.mode))}</span>
+            <strong>${escapeHtml(event.title)}</strong>
           </div>
-          <p>${truncate(reason, 190)}</p>
+          <p>${escapeHtml(truncate(reason, 190))}</p>
           <div class="candidate-meta">
-            <span>${i18n.translateStatus(row.status)}</span>
-            ${event.output_path ? `<a href="/${event.output_path}" target="_blank" rel="noreferrer">${t("open")}</a>` : ""}
-            ${promotion?.output_path ? `<a href="/${promotion.output_path}" target="_blank" rel="noreferrer">${t("canon")}</a>` : ""}
+            <span>${escapeHtml(i18n.translateStatus(row.status))}</span>
+            ${event.output_path ? `<a href="${safeHref(`/${String(event.output_path).replace(/^\/+/, "")}`)}" target="_blank" rel="noreferrer">${escapeHtml(t("open"))}</a>` : ""}
+            ${promotion?.output_path ? `<a href="${safeHref(`/${String(promotion.output_path).replace(/^\/+/, "")}`)}" target="_blank" rel="noreferrer">${escapeHtml(t("canon"))}</a>` : ""}
           </div>
           <div class="candidate-actions">
-            <button data-action="accept">${t("accept")}</button>
-            <button data-action="reject">${t("reject")}</button>
-            <button data-action="promote" ${row.can_promote ? "" : "disabled"}>${t("promote")}</button>
+            <button data-action="accept">${escapeHtml(t("accept"))}</button>
+            <button data-action="reject">${escapeHtml(t("reject"))}</button>
+            <button data-action="promote" ${row.can_promote ? "" : "disabled"}>${escapeHtml(t("promote"))}</button>
           </div>
         </article>
       `;

@@ -307,7 +307,7 @@ function applyLocale(locale, updateUrl = true) {
   });
   document.querySelectorAll("[data-i18n-html]").forEach((element) => {
     const value = copy[element.dataset.i18nHtml];
-    if (value !== undefined) element.innerHTML = value;
+    if (value !== undefined) element.textContent = value;
   });
   document.querySelectorAll("[data-i18n-aria]").forEach((element) => {
     const value = copy[element.dataset.i18nAria];
