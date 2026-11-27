@@ -138,3 +138,68 @@ def test_realm_events_api_submit_and_filter(tmp_path, monkeypatch):
     assert listed.status_code == 200
     assert len(listed.json()) == 1
     get_settings.cache_clear()
+
+
+def test_realm_event_metadata_cannot_override_server_routing_fields(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECHO_JOURNAL_PATH", str(tmp_path / "realm_events.jsonl"))
+    monkeypatch.setenv("ECHO_ENVIRONMENT", "production")
+    monkeypatch.setenv("ECHO_ADMIN_API_KEY", "test-admin-key")
+    monkeypatch.setenv("ECHO_USER_JWT_SECRET", "test-user-secret")
+    from echo_engine.config import get_settings
+    from echo_engine.realm_events import submit_realm_event
+    from tests.test_api_auth import _token
+
+    get_settings.cache_clear()
+    try:
+        direct = submit_realm_event(
+            title="Direct spoof check",
+            summary="Verify server fields win over user metadata.",
+            scope="arc",
+            realm_id="ghost_court",
+            submitter="user:alice",
+            metadata={
+                "submitter": "user:bob",
+                "reviewer_group": "spoofed_group",
+                "scope": "world",
+                "realm_id": "other_realm",
+                "approval": "auto",
+                "note": "ok",
+            },
+        )
+        assert direct.metadata["submitter"] == "user:alice"
+        assert direct.metadata["reviewer_group"] == "ghost_court_reviewers"
+        assert direct.metadata["scope"] == "arc"
+        assert direct.metadata["realm_id"] == "ghost_court"
+        assert direct.metadata["approval"] == "arc_reviewer_required"
+        assert direct.metadata["note"] == "ok"
+
+        client = TestClient(app)
+        resp = client.post(
+            "/api/realm-events",
+            headers={"Authorization": f"Bearer {_token('user:alice')}"},
+            json={
+                "title": "API spoof check",
+                "summary": "Verify JWT user cannot spoof routing metadata.",
+                "scope": "arc",
+                "realm_id": "ghost_court",
+                "submitter": "user:mallory",
+                "metadata": {
+                    "submitter": "user:bob",
+                    "reviewer_group": "spoofed_group",
+                    "scope": "world",
+                    "realm_id": "other_realm",
+                    "approval": "auto",
+                    "note": "kept",
+                },
+            },
+        )
+        assert resp.status_code == 200
+        meta = resp.json()["metadata"]
+        assert meta["submitter"] == "user:alice"
+        assert meta["reviewer_group"] == "ghost_court_reviewers"
+        assert meta["scope"] == "arc"
+        assert meta["realm_id"] == "ghost_court"
+        assert meta["approval"] == "arc_reviewer_required"
+        assert meta["note"] == "kept"
+    finally:
+        get_settings.cache_clear()

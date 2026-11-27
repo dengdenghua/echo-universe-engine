@@ -215,3 +215,47 @@ def test_governance_review_requires_an_explicit_reviewer_role_and_seat(monkeypat
         assert reviewer_queue.json()[0]["committee"]["members"]
     finally:
         get_settings.cache_clear()
+
+
+def test_public_journal_hides_realm_events_and_serves_crawlers_in_production(monkeypatch, tmp_path):
+    monkeypatch.setenv("ECHO_ENVIRONMENT", "production")
+    monkeypatch.setenv("ECHO_ADMIN_API_KEY", "test-admin-key")
+    monkeypatch.setenv("ECHO_USER_JWT_SECRET", "test-user-secret")
+    monkeypatch.setenv("ECHO_JOURNAL_PATH", str(tmp_path / "journal.jsonl"))
+    from echo_engine.journal import JournalEvent, journal
+    from echo_engine.realm_events import submit_realm_event
+
+    get_settings.cache_clear()
+    try:
+        journal().append(
+            JournalEvent(
+                event_type="candidate_output",
+                mode="candidate",
+                title="Public canon event",
+                summary="Safe public journal entry",
+            )
+        )
+        submit_realm_event(
+            title="Private realm submission",
+            summary="Must stay off public /api/journal/events",
+            scope="arc",
+            realm_id="ghost_court",
+            submitter="user:alice",
+        )
+
+        client = TestClient(app)
+        robots = client.get("/robots.txt")
+        sitemap = client.get("/sitemap.xml")
+        assert robots.status_code == 200
+        assert sitemap.status_code == 200
+
+        assert client.get("/api/realm-events").status_code == 401
+        public_events = client.get("/api/journal/events")
+        assert public_events.status_code == 200
+        titles = [item["title"] for item in public_events.json()]
+        assert "Public canon event" in titles
+        assert "Private realm submission" not in titles
+        assert all(item["event_type"] != "realm_event" for item in public_events.json())
+        assert client.get("/api/journal/events?limit=0").json() == []
+    finally:
+        get_settings.cache_clear()

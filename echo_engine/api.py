@@ -173,6 +173,8 @@ _PUBLIC_EXACT_PATHS = {
     "/api/npcs",
     "/api/realms",
     "/developers",
+    "/robots.txt",
+    "/sitemap.xml",
 }
 _PUBLIC_PATH_PREFIXES = (
     "/home/",
@@ -827,7 +829,12 @@ def governance_promotion(
 @app.get("/api/journal/events")
 def journal_events(limit: int = 50):
     safe_limit = max(0, min(limit, 500))
-    return [event.model_dump(mode="json") for event in journal().read_all(limit=safe_limit)]
+    if safe_limit == 0:
+        return []
+    events = [event for event in journal().read_all() if event.event_type != "realm_event"][
+        -safe_limit:
+    ]
+    return [event.model_dump(mode="json") for event in events]
 
 
 @app.get("/api/journal/candidates")

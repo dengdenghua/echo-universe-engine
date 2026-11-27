@@ -30,6 +30,7 @@ def submit_realm_event(
     except RealmError as exc:
         raise RealmEventError(str(exc)) from exc
     event_metadata = {
+        **(metadata or {}),
         "submitter": submitter or "anonymous",
         "scope": route.requested_scope,
         "realm_id": route.resolved_realm_id,
@@ -38,7 +39,6 @@ def submit_realm_event(
         "approval": route.approval,
         "reviewer_group": route.reviewer_group,
         "escalation_path": route.escalation_path,
-        **(metadata or {}),
     }
     event = JournalEvent(
         event_type="realm_event",
