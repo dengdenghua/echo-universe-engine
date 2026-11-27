@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -8,17 +9,20 @@ import yaml
 
 from echo_engine.generators import _write_output
 from echo_engine.models import CharacterCard, GenerationResult
-from echo_engine.store import CanonStore
+from echo_engine.store import CanonStore, atomic_write_text
 
 STATE_PATH = Path("data/digital_life_state.yaml")
+_LIFE_STATE_LOCK = threading.RLock()
 
 
 def load_or_seed_life_states(base: Path, cards: list[CharacterCard]) -> dict[str, dict[str, Any]]:
-    return _load_or_seed_states(base, cards)
+    with _LIFE_STATE_LOCK:
+        return _load_or_seed_states(base, cards)
 
 
 def save_life_states(base: Path, states: dict[str, dict[str, Any]]) -> None:
-    _save_states(base, states)
+    with _LIFE_STATE_LOCK:
+        _save_states(base, states)
 
 
 def life_states_exist(base: Path) -> bool:
@@ -33,14 +37,15 @@ def run_daily_life_tick(root: Path | None = None) -> GenerationResult:
     base = root or Path.cwd()
     store = CanonStore(base)
     cards = store.load_character_cards()
-    states = _load_or_seed_states(base, cards)
     today = date.today().isoformat()
     entries: list[dict[str, Any]] = []
-    for card in cards[:8]:
-        state = states.setdefault(card.id, _seed_state(card))
-        entry = _tick_character(card, state, today)
-        entries.append(entry)
-    _save_states(base, states)
+    with _LIFE_STATE_LOCK:
+        states = _load_or_seed_states(base, cards)
+        for card in cards[:8]:
+            state = states.setdefault(card.id, _seed_state(card))
+            entry = _tick_character(card, state, today)
+            entries.append(entry)
+        _save_states(base, states)
     title = f"Digital Life Tick {today}"
     content = _render_tick(today, entries)
     return GenerationResult(
@@ -75,9 +80,8 @@ def _load_or_seed_states(base: Path, cards: list[CharacterCard]) -> dict[str, di
 
 def _save_states(base: Path, states: dict[str, dict[str, Any]]) -> None:
     path = base / STATE_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"characters": states}
-    path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=True), encoding="utf-8")
+    atomic_write_text(path, yaml.safe_dump(payload, allow_unicode=True, sort_keys=True))
 
 
 def _seed_state(card: CharacterCard) -> dict[str, Any]:

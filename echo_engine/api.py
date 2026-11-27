@@ -69,6 +69,7 @@ from echo_engine.neural.digital_life import run_daily_life_tick
 from echo_engine.neural.echo_ai_ecosystem import render_echo_ai_ecosystem_plan
 from echo_engine.neural.echo_ai_export import (
     configured_echo_ai_agents_root,
+    constrain_sync_output_dir,
     sync_echo_ai_runtime_agents,
     visual_asset_index_path,
 )
@@ -194,6 +195,7 @@ _USER_ROUTE_PATTERNS = (
     ("GET", re.compile(r"^/api/universe/feed/[^/]+$")),
     ("GET", re.compile(r"^/api/identity/users/[^/]+$")),
     ("GET", re.compile(r"^/api/economy/users/[^/]+/summary$")),
+    ("POST", re.compile(r"^/api/economy/purchases?$")),
     ("POST", re.compile(r"^/api/identity/check-(realm|npc)$")),
     ("POST", re.compile(r"^/api/skins/check$")),
     ("POST", re.compile(r"^/api/realm-events$")),
@@ -245,13 +247,16 @@ def _user_jwt_secret() -> str:
 
 def _governance_secret() -> str:
     settings = get_settings()
-    secret = (
-        (settings.governance_cookie_secret or "").strip()
-        or _user_jwt_secret()
-        or _admin_api_key()
-    )
-    if secret:
-        return secret
+    explicit = (settings.governance_cookie_secret or "").strip()
+    if explicit:
+        return explicit
+    fallback = _user_jwt_secret() or _admin_api_key()
+    if fallback:
+        return hmac.new(
+            fallback.encode("utf-8"),
+            b"echo-governance-cookie-v1",
+            hashlib.sha256,
+        ).hexdigest()
     if settings.environment.strip().lower() == "production":
         raise HTTPException(
             status_code=503,
@@ -608,14 +613,14 @@ class RealmReviewRouteRequest(BaseModel):
 
 
 class RealmEventRequest(BaseModel):
-    title: str
-    summary: str
-    scope: str = "personal"
-    realm_id: str | None = None
-    submitter: str = "anonymous"
-    content: str = ""
-    canon_risks: list[str] = []
-    metadata: dict[str, object] = {}
+    title: str = Field(max_length=200)
+    summary: str = Field(max_length=2000)
+    scope: str = Field(default="personal", max_length=64)
+    realm_id: str | None = Field(default=None, max_length=128)
+    submitter: str = Field(default="anonymous", max_length=200)
+    content: str = Field(default="", max_length=20000)
+    canon_risks: list[str] = Field(default_factory=list, max_length=50)
+    metadata: dict[str, object] = Field(default_factory=dict)
 
 
 class ReviewerAuthorizationRequest(BaseModel):
@@ -685,8 +690,8 @@ class SkinAccessCheckRequest(BaseModel):
 
 
 @app.get("/api/health")
-def health() -> dict[str, object]:
-    status = CanonStore().status()
+def health(root: Path = Depends(get_root)) -> dict[str, object]:
+    status = CanonStore(root).status()
     return {
         "status": "ok",
         "service": "echo-universe-engine",
@@ -695,13 +700,13 @@ def health() -> dict[str, object]:
 
 
 @app.get("/api/canon/status")
-def canon_status():
-    return CanonStore().status()
+def canon_status(root: Path = Depends(get_root)):
+    return CanonStore(root).status()
 
 
 @app.get("/api/canon/characters")
-def canon_characters():
-    return CanonStore().load_character_cards()
+def canon_characters(root: Path = Depends(get_root)):
+    return CanonStore(root).load_character_cards()
 
 
 @app.get("/api/canon/candidates/{candidate_id}/governance")
@@ -827,29 +832,30 @@ def governance_promotion(
 
 
 @app.get("/api/journal/events")
-def journal_events(limit: int = 50):
+def journal_events(limit: int = 50, root: Path = Depends(get_root)):
     safe_limit = max(0, min(limit, 500))
     if safe_limit == 0:
         return []
-    events = [event for event in journal().read_all() if event.event_type != "realm_event"][
+    events = [event for event in journal(root).read_all() if event.event_type != "realm_event"][
         -safe_limit:
     ]
     return [event.model_dump(mode="json") for event in events]
 
 
 @app.get("/api/journal/candidates")
-def journal_candidates(limit: int = 50):
+def journal_candidates(limit: int = 50, root: Path = Depends(get_root)):
     safe_limit = max(0, min(limit, 500))
-    return candidate_queue(limit=safe_limit)
+    return candidate_queue(root=root, limit=safe_limit)
 
 
 @app.post("/api/journal/decisions")
-def journal_decision(body: CanonDecisionRequest):
+def journal_decision(body: CanonDecisionRequest, root: Path = Depends(get_root)):
     try:
         return record_canon_decision(
             event_id=body.event_id,
             decision=body.decision,
             reason=body.reason,
+            root=root,
             reviewer=body.reviewer,
         )
     except ReviewerError as exc:
@@ -857,10 +863,11 @@ def journal_decision(body: CanonDecisionRequest):
 
 
 @app.post("/api/canon/promotions")
-def canon_promotion(body: PromoteCandidateRequest):
+def canon_promotion(body: PromoteCandidateRequest, root: Path = Depends(get_root)):
     try:
         result = promote_candidate(
             body.event_id,
+            root=root,
             target_dir=body.target_dir,
             filename=body.filename,
             refresh_echo_ai_agents=body.refresh_echo_ai_agents,
@@ -974,15 +981,19 @@ def identity_check_npc(body: NPCAccessCheckRequest, request: Request, root: Path
 
 
 @app.get("/api/skins/policies")
-def skin_policies():
+def skin_policies(root: Path = Depends(get_root)):
     try:
-        return [policy.model_dump(mode="json") for policy in list_skin_policies()]
+        return [policy.model_dump(mode="json") for policy in list_skin_policies(root=root)]
     except SkinError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/skins/check")
-def skin_check(body: SkinAccessCheckRequest, request: Request):
+def skin_check(
+    body: SkinAccessCheckRequest,
+    request: Request,
+    root: Path = Depends(get_root),
+):
     _require_self(request, body.user_id)
     try:
         return check_skin_access(
@@ -991,80 +1002,117 @@ def skin_check(body: SkinAccessCheckRequest, request: Request):
             requested_scope=body.requested_scope,
             realm_id=body.realm_id,
             claims=body.claims,
+            root=root,
         )
     except SkinError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/npcs")
-def npcs(realm_id: str | None = None, npc_type: str | None = None, bindable: bool | None = None):
+def npcs(
+    realm_id: str | None = None,
+    npc_type: str | None = None,
+    bindable: bool | None = None,
+    root: Path = Depends(get_root),
+):
     try:
         return [
             npc.model_dump(mode="json")
-            for npc in list_npcs(realm_id=realm_id, npc_type=npc_type, bindable=bindable)
+            for npc in list_npcs(
+                realm_id=realm_id,
+                npc_type=npc_type,
+                bindable=bindable,
+                root=root,
+            )
         ]
     except NPCError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/npcs/{npc_id}")
-def npc(npc_id: str):
+def npc(npc_id: str, root: Path = Depends(get_root)):
     try:
-        return get_npc(npc_id)
+        return get_npc(npc_id, root=root)
     except NPCError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/npcs/{npc_id}/route")
-def npc_interaction_route(npc_id: str, body: NPCInteractionRouteRequest):
+def npc_interaction_route(
+    npc_id: str,
+    body: NPCInteractionRouteRequest,
+    root: Path = Depends(get_root),
+):
     try:
-        return route_npc_interaction(npc_id=npc_id, action=body.action)
+        return route_npc_interaction(npc_id=npc_id, action=body.action, root=root)
     except NPCError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/realms")
-def realms():
+def realms(root: Path = Depends(get_root)):
     try:
-        return [realm.model_dump(mode="json") for realm in list_realms()]
+        return [realm.model_dump(mode="json") for realm in list_realms(root=root)]
     except RealmError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/realms/{realm_id}")
-def realm(realm_id: str):
+def realm(realm_id: str, root: Path = Depends(get_root)):
     try:
-        return get_realm(realm_id)
+        return get_realm(realm_id, root=root)
     except RealmError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/realms/review-route")
-def realm_review_route(body: RealmReviewRouteRequest):
+def realm_review_route(body: RealmReviewRouteRequest, root: Path = Depends(get_root)):
     try:
-        return route_realm_review(scope=body.scope, realm_id=body.realm_id)
+        return route_realm_review(scope=body.scope, realm_id=body.realm_id, root=root)
     except RealmError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/realm-events")
-def realm_events(reviewer_group: str | None = None, realm_id: str | None = None, limit: int = 50):
+def realm_events(
+    reviewer_group: str | None = None,
+    realm_id: str | None = None,
+    limit: int = 50,
+    root: Path = Depends(get_root),
+):
     safe_limit = max(0, min(limit, 500))
     return [
         event.model_dump(mode="json")
         for event in realm_event_queue(
             reviewer_group=reviewer_group,
             realm_id=realm_id,
+            root=root,
             limit=safe_limit,
         )
     ]
 
 
 @app.post("/api/realm-events")
-def realm_event_submit(body: RealmEventRequest, request: Request):
+def realm_event_submit(
+    body: RealmEventRequest,
+    request: Request,
+    root: Path = Depends(get_root),
+):
     submitter = body.submitter
     if _admin_api_key() and not getattr(request.state, "echo_is_admin", False):
         submitter = getattr(request.state, "echo_user_id", "")
+        if body.scope.strip().lower() == "main":
+            try:
+                access = check_realm_event_access(
+                    user_id=submitter,
+                    scope=body.scope,
+                    realm_id=body.realm_id,
+                    root=root,
+                )
+            except IdentityError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if not access.allowed:
+                raise HTTPException(status_code=403, detail=access.reason)
     try:
         return submit_realm_event(
             title=body.title,
@@ -1075,34 +1123,35 @@ def realm_event_submit(body: RealmEventRequest, request: Request):
             content=body.content,
             canon_risks=body.canon_risks,
             metadata=dict(body.metadata),
+            root=root,
         )
     except RealmEventError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/reviewers/groups")
-def reviewer_groups():
+def reviewer_groups(root: Path = Depends(get_root)):
     try:
-        return [group.model_dump(mode="json") for group in list_reviewer_groups()]
+        return [group.model_dump(mode="json") for group in list_reviewer_groups(root=root)]
     except ReviewerError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/reviewers/groups/{group_id}")
-def reviewer_group(group_id: str):
+def reviewer_group(group_id: str, root: Path = Depends(get_root)):
     try:
-        return get_reviewer_group(group_id)
+        return get_reviewer_group(group_id, root=root)
     except ReviewerError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/reviewers/authorize")
-def reviewer_authorize(body: ReviewerAuthorizationRequest):
-    events = [event for event in journal().read_all() if str(event.event_id) == body.event_id]
+def reviewer_authorize(body: ReviewerAuthorizationRequest, root: Path = Depends(get_root)):
+    events = [event for event in journal(root).read_all() if str(event.event_id) == body.event_id]
     if not events:
         raise HTTPException(status_code=404, detail=f"event not found: {body.event_id}")
     try:
-        return authorize_reviewer_for_event(reviewer=body.reviewer, event=events[-1])
+        return authorize_reviewer_for_event(reviewer=body.reviewer, event=events[-1], root=root)
     except ReviewerError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1140,7 +1189,13 @@ def economy_wallet_grant(body: WalletGrantRequest, root: Path = Depends(get_root
 
 
 @app.post("/api/economy/purchases")
-def economy_purchase(body: ProductPurchaseRequest, root: Path = Depends(get_root)):
+@app.post("/api/economy/purchase")
+def economy_purchase(
+    body: ProductPurchaseRequest,
+    request: Request,
+    root: Path = Depends(get_root),
+):
+    _require_self(request, body.user_id)
     try:
         return purchase_product(
             user_id=body.user_id,
@@ -1182,8 +1237,8 @@ def economy_ghost_subscription(body: GhostSubscriptionRequest, root: Path = Depe
 
 
 @app.get("/api/assets/characters")
-def character_visual_assets() -> dict[str, object]:
-    index_path = visual_asset_index_path(Path())
+def character_visual_assets(root: Path = Depends(get_root)) -> dict[str, object]:
+    index_path = visual_asset_index_path(root)
     if not index_path.exists():
         return {"schema": "echo_ai_visual_asset_index_v1", "characters": {}}
     data = yaml.safe_load(index_path.read_text(encoding="utf-8"))
@@ -1196,48 +1251,48 @@ def character_visual_assets() -> dict[str, object]:
 
 
 @app.post("/api/agents/character/run")
-def character_run():
-    return run_character_agent()
+def character_run(root: Path = Depends(get_root)):
+    return run_character_agent(root=root)
 
 
 @app.post("/api/agents/lore/run")
-def lore_run():
-    return run_lore_agent()
+def lore_run(root: Path = Depends(get_root)):
+    return run_lore_agent(root=root)
 
 
 @app.post("/api/agents/story/run")
-def story_run():
-    return run_story_agent()
+def story_run(root: Path = Depends(get_root)):
+    return run_story_agent(root=root)
 
 
 @app.post("/api/agents/relationship/run")
-def relationship_run():
-    return run_relationship_agent()
+def relationship_run(root: Path = Depends(get_root)):
+    return run_relationship_agent(root=root)
 
 
 @app.post("/api/agents/faction/run")
-def faction_run():
-    return run_faction_agent()
+def faction_run(root: Path = Depends(get_root)):
+    return run_faction_agent(root=root)
 
 
 @app.post("/api/agents/technology/run")
-def technology_run():
-    return run_technology_agent()
+def technology_run(root: Path = Depends(get_root)):
+    return run_technology_agent(root=root)
 
 
 @app.post("/api/agents/art-director/run")
-def art_director_run():
-    return run_art_director_agent()
+def art_director_run(root: Path = Depends(get_root)):
+    return run_art_director_agent(root=root)
 
 
 @app.post("/api/agents/consistency/run")
-def consistency_run():
-    return run_consistency_agent()
+def consistency_run(root: Path = Depends(get_root)):
+    return run_consistency_agent(root=root)
 
 
 @app.post("/api/neural/event/run")
-def neural_event_run(body: EventRunRequest):
-    return simulate_event(UniverseEvent(**body.model_dump()))
+def neural_event_run(body: EventRunRequest, root: Path = Depends(get_root)):
+    return simulate_event(UniverseEvent(**body.model_dump()), root=root)
 
 
 @app.post("/api/neural/daily-life/run")
@@ -1248,19 +1303,19 @@ def neural_daily_life_run(root: Path = Depends(get_root)):
 # Renamed from Octopus: the /api/integrations/octopus/* routes stay as deprecated aliases.
 @app.get("/api/integrations/echo-ai/plan")
 @app.get("/api/integrations/octopus/plan", deprecated=True)
-def echo_ai_integration_plan() -> dict[str, str]:
-    return {"content": render_echo_ai_ecosystem_plan()}
+def echo_ai_integration_plan(root: Path = Depends(get_root)) -> dict[str, str]:
+    return {"content": render_echo_ai_ecosystem_plan(root=root)}
 
 
 @app.get("/api/integrations/echo-ai/status")
 @app.get("/api/integrations/octopus/status", deprecated=True)
-def echo_ai_integration_status() -> dict[str, object]:
-    root = configured_echo_ai_agents_root()
+def echo_ai_integration_status(root: Path = Depends(get_root)) -> dict[str, object]:
+    agents_root = configured_echo_ai_agents_root(root)
     runtime_url = configured_echo_ai_runtime_url()
     return {
-        "agents_root": str(root) if root else None,
-        "configured": root is not None,
-        "exists": root.exists() if root else False,
+        "agents_root": str(agents_root) if agents_root else None,
+        "configured": agents_root is not None,
+        "exists": agents_root.exists() if agents_root else False,
         "runtime_url": runtime_url,
         "runtime_configured": runtime_url is not None,
     }
@@ -1268,10 +1323,16 @@ def echo_ai_integration_status() -> dict[str, object]:
 
 @app.post("/api/integrations/echo-ai/sync-agents")
 @app.post("/api/integrations/octopus/sync-agents", deprecated=True)
-def echo_ai_sync_agents(body: EchoAISyncRequest):
+def echo_ai_sync_agents(body: EchoAISyncRequest, root: Path = Depends(get_root)):
     try:
+        resolved_output = (
+            constrain_sync_output_dir(body.output_dir, root=root)
+            if body.output_dir is not None
+            else None
+        )
         written = sync_echo_ai_runtime_agents(
-            output_dir=Path(body.output_dir) if body.output_dir else None,
+            root=root,
+            output_dir=resolved_output,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

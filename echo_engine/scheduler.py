@@ -36,14 +36,30 @@ TASKS: list[Task] = [
 ]
 
 
-def due_task_keys(now: datetime) -> list[tuple[str, Callable[[], object]]]:
+def due_task_keys(
+    now: datetime,
+    *,
+    window_seconds: int = 300,
+    ran: set[str] | None = None,
+) -> list[tuple[str, Callable[[], object]]]:
     today = now.date().isoformat()
-    current = now.time()
     due: list[tuple[str, Callable[[], object]]] = []
     for name, scheduled_at, runner in TASKS:
-        if current.hour == scheduled_at.hour and current.minute == scheduled_at.minute:
-            due.append((f"{today}:{name}", runner))
+        key = f"{today}:{name}"
+        if ran is not None and key in ran:
+            continue
+        scheduled_dt = datetime.combine(now.date(), scheduled_at, tzinfo=now.tzinfo)
+        elapsed = (now - scheduled_dt).total_seconds()
+        if 0 <= elapsed <= max(0, window_seconds):
+            due.append((key, runner))
     return due
+
+
+def prune_ran_keys(ran: set[str], today: str) -> None:
+    prefix = f"{today}:"
+    stale = [key for key in ran if not key.startswith(prefix)]
+    for key in stale:
+        ran.discard(key)
 
 
 def run_once() -> None:
@@ -89,15 +105,21 @@ def main() -> None:
         run_once()
 
     logger.info("scheduler started with %ss interval", interval)
+    window = max(300, interval + 60)
     while True:
-        now = datetime.now()
-        for key, runner in due_task_keys(now):
-            if key in ran:
-                continue
-            logger.info("running scheduled task: %s", key)
-            runner()
-            auto_commit(key)
-            ran.add(key)
+        try:
+            now = datetime.now()
+            prune_ran_keys(ran, now.date().isoformat())
+            for key, runner in due_task_keys(now, window_seconds=window, ran=ran):
+                logger.info("running scheduled task: %s", key)
+                try:
+                    runner()
+                    auto_commit(key)
+                    ran.add(key)
+                except Exception:
+                    logger.exception("scheduled task failed: %s", key)
+        except Exception:
+            logger.exception("scheduler loop iteration failed")
         time_module.sleep(interval)
 
 

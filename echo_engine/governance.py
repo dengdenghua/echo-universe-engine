@@ -103,6 +103,7 @@ def set_resonance(
     actor_key = voter_key(candidate.id, identity, secret)
     now = _now()
     with _connect(root) as connection:
+        connection.execute("BEGIN IMMEDIATE")
         previous = connection.execute(
             "SELECT choice FROM canon_resonance_votes WHERE candidate_id = ? AND voter_key = ?",
             (candidate.id, actor_key),

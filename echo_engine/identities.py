@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from echo_engine.store import atomic_write_text
 ACCESS_POLICY_PATH = Path("data/access_policy.yaml")
 IDENTITIES_PATH = Path("data/user_identities.json")
 PERSONAL_NPC_ACTIONS = {"bind", "chat", "diary", "personal_memory", "mission_prompt"}
+_IDENTITIES_LOCK = threading.RLock()
 
 
 class IdentityError(ValueError):
@@ -46,31 +48,48 @@ def assign_identity(
     tiers = _load_tiers(root)
     if clean_tier not in tiers:
         raise IdentityError(f"unknown identity tier: {clean_tier}")
-    state = _load_identity_state(root)
-    previous = state["assignments"].get(clean_user_id)
-    now = _now()
-    assignment = UserIdentityAssignment(
-        user_id=clean_user_id,
-        tier=clean_tier,
-        status="active",
-        source=source or "manual",
-        created_at=previous.get("created_at", now) if isinstance(previous, dict) else now,
-        updated_at=now,
-        realms=sorted({item.strip() for item in realms or [] if item.strip()}),
-        metadata=metadata or {},
-    )
-    state["assignments"][clean_user_id] = assignment.model_dump(mode="json")
-    _save_identity_state(state, root)
+    with _IDENTITIES_LOCK:
+        state = _load_identity_state(root)
+        previous = state["assignments"].get(clean_user_id)
+        now = _now()
+        assignment = UserIdentityAssignment(
+            user_id=clean_user_id,
+            tier=clean_tier,
+            status="active",
+            source=source or "manual",
+            created_at=previous.get("created_at", now) if isinstance(previous, dict) else now,
+            updated_at=now,
+            realms=sorted({item.strip() for item in realms or [] if item.strip()}),
+            metadata=metadata or {},
+        )
+        state["assignments"][clean_user_id] = assignment.model_dump(mode="json")
+        _save_identity_state(state, root)
     return assignment
 
 
 def get_identity_assignment(user_id: str, root: Path | None = None) -> UserIdentityAssignment | None:
     clean_user_id = _clean_required(user_id, "user_id")
-    raw = _load_identity_state(root)["assignments"].get(clean_user_id)
+    with _IDENTITIES_LOCK:
+        raw = _load_identity_state(root)["assignments"].get(clean_user_id)
     if not isinstance(raw, dict):
         return None
     assignment = UserIdentityAssignment.model_validate(raw)
     return assignment if assignment.status == "active" else None
+
+
+def _is_ghost_subscription_active(subscription: Any) -> bool:
+    if subscription is None or getattr(subscription, "status", None) != "active":
+        return False
+    raw_end = getattr(subscription, "current_period_end", "") or ""
+    if not raw_end:
+        return False
+    try:
+        period_end = datetime.fromisoformat(str(raw_end).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if period_end.tzinfo is None:
+        period_end = period_end.replace(tzinfo=UTC)
+    return period_end > datetime.now(UTC)
 
 
 def get_universe_identity(user_id: str, root: Path | None = None) -> UniverseIdentity:
@@ -79,7 +98,7 @@ def get_universe_identity(user_id: str, root: Path | None = None) -> UniverseIde
     assignment = get_identity_assignment(clean_user_id, root)
     entitlements = _active_entitlements(clean_user_id, root)
     subscription = get_ghost_subscription(clean_user_id, root)
-    subscription_active = bool(subscription and subscription.status == "active")
+    subscription_active = _is_ghost_subscription_active(subscription)
     tier_id = assignment.tier if assignment else _default_tier(root)
     if subscription_active and tier_id == "edge_ghost" and "citizen" in tiers:
         tier_id = "citizen"

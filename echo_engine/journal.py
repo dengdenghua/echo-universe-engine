@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -29,14 +30,19 @@ class JournalEvent(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+_JOURNAL_LOCK = threading.RLock()
+
+
 class JSONLJournal:
     def __init__(self, path: Path) -> None:
         self.path = path
 
     def append(self, event: JournalEvent) -> Path:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(event.model_dump_json() + "\n")
+        line = event.model_dump_json() + "\n"
+        with _JOURNAL_LOCK:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as handle:
+                handle.write(line)
         return self.path
 
     def read_all(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -115,6 +116,44 @@ def configured_echo_ai_agents_root(root: Path | None = None) -> Path | None:
         if sibling_agents.exists():
             return sibling_agents
     return None
+
+
+def constrain_sync_output_dir(raw_output_dir: str, root: Path | None = None) -> Path:
+    clean = (raw_output_dir or "").strip()
+    if not clean or "\x00" in clean:
+        raise ValueError("invalid output_dir")
+    base = (root or Path.cwd()).resolve()
+    exports_root = (base / "exports").resolve()
+    outputs_root = (base / "outputs").resolve()
+    candidate = Path(clean)
+    if not candidate.is_absolute():
+        resolved = (exports_root / candidate).resolve()
+        if resolved != exports_root and exports_root not in resolved.parents:
+            raise ValueError("output_dir escapes allowed export root")
+        return resolved
+
+    resolved = candidate.resolve()
+    allowed_roots = [exports_root, outputs_root]
+    configured = configured_echo_ai_agents_root(base)
+    if configured is not None:
+        allowed_roots.append(configured.resolve())
+    env_allowed = os.environ.get("ECHO_AI_SYNC_ALLOWED_ROOT", "").strip()
+    if env_allowed:
+        allowed_roots.append(Path(env_allowed).expanduser().resolve())
+
+    if any(resolved == allowed or allowed in resolved.parents for allowed in allowed_roots):
+        return resolved
+
+    protected = {
+        (base / name).resolve()
+        for name in ("data", ".git", "echo_engine", "tests", "characters", "stories", "bible")
+    }
+    if base in resolved.parents and not any(
+        resolved == p or p in resolved.parents for p in protected
+    ):
+        return resolved
+
+    raise ValueError("output_dir escapes allowed export root")
 
 
 def sync_echo_ai_runtime_agents(

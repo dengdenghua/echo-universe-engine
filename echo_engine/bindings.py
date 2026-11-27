@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from echo_engine.models import CharacterCard, UserCharacterBinding
 from echo_engine.store import CanonStore, atomic_write_text
 
 BINDINGS_PATH = Path("data/user_bindings.json")
+_BINDINGS_LOCK = threading.RLock()
 
 
 class BindingError(ValueError):
@@ -26,43 +28,47 @@ def bind_user_to_character(
     clean_user_id = _clean_required(user_id, "user_id")
     clean_character_id = _clean_required(character_id, "character_id")
     card = _find_character(root, clean_character_id)
-    now = _now()
-    bindings = _load_bindings(root)
-    previous = bindings.get(clean_user_id)
-    created_at = previous.created_at if previous else now
-    binding = UserCharacterBinding(
-        user_id=clean_user_id,
-        character_id=card.id,
-        agent_id=agent_id_for_character(card),
-        character_name=card.name,
-        status="active",
-        created_at=created_at,
-        updated_at=now,
-        source=source or "mobile",
-    )
-    bindings[clean_user_id] = binding
-    _save_bindings(bindings, root)
+    with _BINDINGS_LOCK:
+        now = _now()
+        bindings = _load_bindings(root)
+        previous = bindings.get(clean_user_id)
+        created_at = previous.created_at if previous else now
+        binding = UserCharacterBinding(
+            user_id=clean_user_id,
+            character_id=card.id,
+            agent_id=agent_id_for_character(card),
+            character_name=card.name,
+            status="active",
+            created_at=created_at,
+            updated_at=now,
+            source=source or "mobile",
+        )
+        bindings[clean_user_id] = binding
+        _save_bindings(bindings, root)
     return binding
 
 
 def get_user_binding(user_id: str, root: Path | None = None) -> UserCharacterBinding | None:
     clean_user_id = _clean_required(user_id, "user_id")
-    return _load_bindings(root).get(clean_user_id)
+    with _BINDINGS_LOCK:
+        return _load_bindings(root).get(clean_user_id)
 
 
 def list_user_bindings(root: Path | None = None) -> list[UserCharacterBinding]:
-    return sorted(_load_bindings(root).values(), key=lambda item: item.updated_at, reverse=True)
+    with _BINDINGS_LOCK:
+        return sorted(_load_bindings(root).values(), key=lambda item: item.updated_at, reverse=True)
 
 
 def release_user_binding(user_id: str, root: Path | None = None) -> UserCharacterBinding:
     clean_user_id = _clean_required(user_id, "user_id")
-    bindings = _load_bindings(root)
-    binding = bindings.get(clean_user_id)
-    if binding is None:
-        raise BindingError(f"user binding not found: {clean_user_id}")
-    updated = binding.model_copy(update={"status": "released", "updated_at": _now()})
-    bindings[clean_user_id] = updated
-    _save_bindings(bindings, root)
+    with _BINDINGS_LOCK:
+        bindings = _load_bindings(root)
+        binding = bindings.get(clean_user_id)
+        if binding is None:
+            raise BindingError(f"user binding not found: {clean_user_id}")
+        updated = binding.model_copy(update={"status": "released", "updated_at": _now()})
+        bindings[clean_user_id] = updated
+        _save_bindings(bindings, root)
     return updated
 
 

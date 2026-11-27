@@ -16,6 +16,7 @@ from echo_engine.journal import (
     record_promotion,
 )
 from echo_engine.models import CharacterCard
+from echo_engine.store import atomic_write_text
 
 PROMOTION_TARGETS = {
     "story": "stories",
@@ -84,7 +85,7 @@ def promote_candidate(
 
     content = source.read_text(encoding="utf-8")
     promoted_content = _promoted_content(event, decision, content)
-    target.write_text(promoted_content, encoding="utf-8")
+    atomic_write_text(target, promoted_content)
     result = PromotionResult(
         event_id=str(event.event_id),
         source_path=source.relative_to(base).as_posix(),
@@ -211,6 +212,13 @@ def _render_character_card(
     return "\n".join(sections) + "\n"
 
 
+def _sanitize_header_value(value: object, *, escape_html_comment: bool = False) -> str:
+    clean = " ".join(str(value or "").replace("\r", " ").replace("\n", " ").split())
+    if escape_html_comment:
+        clean = clean.replace("-->", "-- >").replace("--!>", "--! >")
+    return clean
+
+
 def _render_yaml_promotion(
     data: dict[str, Any],
     event: JournalEvent,
@@ -219,10 +227,10 @@ def _render_yaml_promotion(
     yaml_text = yaml.safe_dump(data, allow_unicode=True, sort_keys=False).strip()
     header = (
         "# Promoted from ECHO candidate output.\n"
-        f"# source_event_id: {event.event_id}\n"
-        f"# decision_event_id: {decision.event_id}\n"
-        f"# source_output: {event.output_path}\n"
-        f"# review_reason: {decision.summary}\n"
+        f"# source_event_id: {_sanitize_header_value(event.event_id)}\n"
+        f"# decision_event_id: {_sanitize_header_value(decision.event_id)}\n"
+        f"# source_output: {_sanitize_header_value(event.output_path)}\n"
+        f"# review_reason: {_sanitize_header_value(decision.summary)}\n"
     )
     return header + yaml_text + "\n"
 
@@ -231,9 +239,9 @@ def _promotion_header(event: JournalEvent, decision: JournalEvent) -> str:
     return (
         "<!--\n"
         "Promoted from ECHO candidate output.\n"
-        f"source_event_id: {event.event_id}\n"
-        f"decision_event_id: {decision.event_id}\n"
-        f"source_output: {event.output_path}\n"
-        f"review_reason: {decision.summary}\n"
+        f"source_event_id: {_sanitize_header_value(event.event_id, escape_html_comment=True)}\n"
+        f"decision_event_id: {_sanitize_header_value(decision.event_id, escape_html_comment=True)}\n"
+        f"source_output: {_sanitize_header_value(event.output_path, escape_html_comment=True)}\n"
+        f"review_reason: {_sanitize_header_value(decision.summary, escape_html_comment=True)}\n"
         "-->\n\n"
     )

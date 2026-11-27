@@ -6,6 +6,10 @@ from typing import Any
 from echo_engine.journal import JournalEvent, journal
 from echo_engine.realms import RealmError, route_realm_review
 
+MAX_TITLE_CHARS = 200
+MAX_SUMMARY_CHARS = 2000
+MAX_CONTENT_CHARS = 20000
+
 
 class RealmEventError(ValueError):
     pass
@@ -25,6 +29,12 @@ def submit_realm_event(
 ) -> JournalEvent:
     clean_title = _clean_required(title, "title")
     clean_summary = _clean_required(summary, "summary")
+    if len(clean_title) > MAX_TITLE_CHARS:
+        raise RealmEventError(f"title exceeds {MAX_TITLE_CHARS} characters")
+    if len(clean_summary) > MAX_SUMMARY_CHARS:
+        raise RealmEventError(f"summary exceeds {MAX_SUMMARY_CHARS} characters")
+    if len(content or "") > MAX_CONTENT_CHARS:
+        raise RealmEventError(f"content exceeds {MAX_CONTENT_CHARS} characters")
     try:
         route = route_realm_review(scope=scope, realm_id=realm_id, root=root)
     except RealmError as exc:
